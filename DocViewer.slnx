@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="DocViewer.Api/DocViewer.Api.csproj" />
+  <Project Path="DocViewer.AppHost/DocViewer.AppHost.csproj" />
+  <Project Path="DocViewer.Client/DocViewer.Client.csproj" />
+  <Project Path="DocViewer.Domain/DocViewer.Domain.csproj" />
+  <Project Path="DocViewer.ServiceDefaults/DocViewer.ServiceDefaults.csproj" />
+  <Project Path="DocViewer.Tests/DocViewer.Tests.csproj" />
+</Solution>

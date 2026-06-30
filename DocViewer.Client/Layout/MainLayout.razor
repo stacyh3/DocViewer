@@ -1,0 +1,172 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject OfflineStateService OfflineState
+@inject OfflineJsInterop JsInterop
+@inject SyncService Sync
+@inject ISnackbar Snackbar
+
+@* MudBlazor providers — exactly once in the layout root. *@
+<MudThemeProvider Theme="@_theme" IsDarkMode="@_isDarkMode" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="1" Color="Color.Primary">
+        <MudText Typo="Typo.h6" Class="ml-2" Style="font-weight:600;letter-spacing:.5px">DocViewer</MudText>
+        <MudSpacer />
+
+        @* Sync-all: pre-cache every document for offline use (demo button; future startup option) *@
+        <MudTooltip Text="@(OfflineState.IsOffline ? "Connect to the network to sync documents" : "Download all documents for offline use")">
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" Class="mr-2"
+                       Color="Color.Inherit"
+                       StartIcon="@(Sync.IsSyncing ? null : Icons.Material.Filled.CloudSync)"
+                       Disabled="@(Sync.IsSyncing || OfflineState.IsOffline)"
+                       OnClick="@SyncAllAsync">
+                @if (Sync.IsSyncing)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" Color="Color.Inherit" />
+                    <span>Syncing @Sync.Processed/@Sync.Total</span>
+                }
+                else
+                {
+                    <span>Sync All</span>
+                }
+            </MudButton>
+        </MudTooltip>
+
+        @* Real navigator.onLine status indicator (color + icon + label) *@
+        <MudChip T="string" Size="Size.Small" Class="mr-1"
+                 Color="@(OfflineState.NavigatorOnline ? Color.Success : Color.Error)"
+                 Icon="@(OfflineState.NavigatorOnline ? Icons.Material.Filled.Wifi : Icons.Material.Filled.WifiOff)">
+            @(OfflineState.NavigatorOnline ? "Online" : "Offline")
+        </MudChip>
+
+        @* Forced offline mode toggle (for testing) *@
+        <MudTooltip Text="@(OfflineState.IsOfflineMode ? "Exit offline mode" : "Simulate offline mode (no network)")">
+            <MudChip T="string" Size="Size.Small" Class="mr-2" Variant="Variant.Outlined"
+                     Color="@(OfflineState.IsOfflineMode ? Color.Warning : Color.Default)"
+                     Icon="@(OfflineState.IsOfflineMode ? Icons.Material.Filled.CloudOff : Icons.Material.Filled.CloudQueue)"
+                     OnClick="@ToggleOfflineMode">
+                @(OfflineState.IsOfflineMode ? "Offline Mode" : "Live Mode")
+            </MudChip>
+        </MudTooltip>
+
+        @* Dark/light mode toggle *@
+        <MudIconButton Icon="@(_isDarkMode ? Icons.Material.Filled.LightMode : Icons.Material.Filled.DarkMode)"
+                       Color="Color.Inherit" Size="Size.Medium"
+                       aria-label="@(_isDarkMode ? "Switch to light mode" : "Switch to dark mode")"
+                       OnClick="@ToggleDarkMode" />
+    </MudAppBar>
+
+    <MudDrawer Open="true" Elevation="2" Variant="DrawerVariant.Persistent" Width="280px">
+        <MudDrawerHeader>
+            <MudText Typo="Typo.subtitle1"><b>Collections</b></MudText>
+        </MudDrawerHeader>
+        <NavMenu />
+    </MudDrawer>
+
+    <MudMainContent>
+        <MudContainer MaxWidth="MaxWidth.False" Class="pa-4">
+            @Body
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+@code {
+    private bool _isDarkMode;
+    private DotNetObjectReference<MainLayout>? _dotNetRef;
+
+    private readonly MudTheme _theme = new()
+    {
+        PaletteLight = new PaletteLight
+        {
+            Primary = "#1565C0",
+            PrimaryContrastText = "#FFFFFF",
+            Secondary = "#7B1FA2",
+            AppbarBackground = "#1565C0",
+            Background = "#F5F7FA",
+            Surface = "#FFFFFF",
+            DrawerBackground = "#FFFFFF",
+        },
+        PaletteDark = new PaletteDark
+        {
+            Primary = "#90CAF9",
+            PrimaryContrastText = "#000000",
+            Secondary = "#CE93D8",
+            AppbarBackground = "#0D2137",
+            Background = "#121212",
+            Surface = "#1E1E1E",
+            DrawerBackground = "#1A1A2E",
+        },
+        Typography = new Typography
+        {
+            Default = new DefaultTypography { FontFamily = ["Roboto", "sans-serif"] }
+        }
+    };
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await JsInterop.RegisterOnlineStatusAsync(_dotNetRef);
+            var online = await JsInterop.IsOnlineAsync();
+            OfflineState.SetNavigatorOnline(online);
+            StateHasChanged();
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        OfflineState.StateChanged += OnOfflineStateChanged;
+        Sync.StateChanged += OnSyncStateChanged;
+    }
+
+    private void OnOfflineStateChanged() => InvokeAsync(StateHasChanged);
+
+    private void OnSyncStateChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task SyncAllAsync()
+    {
+        var result = await Sync.SyncAllAsync();
+
+        if (result.Skipped)
+        {
+            Snackbar.Add("Can't sync while offline. Switch to Live Mode and try again.", Severity.Warning);
+        }
+        else if (result.Failed == 0)
+        {
+            Snackbar.Add($"Synced {result.Succeeded} document(s) for offline use.", Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add($"Synced {result.Succeeded} of {result.Total} document(s); {result.Failed} failed.", Severity.Warning);
+        }
+    }
+
+    private void ToggleOfflineMode() => OfflineState.ToggleOfflineMode();
+
+    private void ToggleDarkMode() => _isDarkMode = !_isDarkMode;
+
+    [JSInvokable]
+    public Task OnNavigatorOnline()
+    {
+        OfflineState.SetNavigatorOnline(true);
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnNavigatorOffline()
+    {
+        OfflineState.SetNavigatorOnline(false);
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        OfflineState.StateChanged -= OnOfflineStateChanged;
+        Sync.StateChanged -= OnSyncStateChanged;
+        _dotNetRef?.Dispose();
+    }
+}

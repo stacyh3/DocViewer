@@ -1,0 +1,21 @@
+{
+  "universe_usage_history": [
+    {
+      "universe": "The Matrix",
+      "assignment_id": "docviewer-initial-cast",
+      "used_at": "2026-06-17T15:52:18-04:00"
+    }
+  ],
+  "assignment_cast_snapshots": {
+    "docviewer-initial-cast": {
+      "universe": "The Matrix",
+      "agents": {
+        "lead": "Trinity",
+        "frontend": "Mouse",
+        "backend": "Tank",
+        "tester": "Apoc"
+      },
+      "created_at": "2026-06-17T15:52:18-04:00"
+    }
+  }
+}

@@ -1,0 +1,154 @@
+@page "/"
+@inject DocumentApiClient ApiClient
+@inject ViewerStateService ViewerState
+@inject OfflineStateService OfflineState
+@inject OfflineJsInterop JsInterop
+@implements IDisposable
+
+<PageTitle>@(_selectedDoc?.Name ?? "DocViewer")</PageTitle>
+
+@if (_selectedDoc is null)
+{
+    @* Welcome / empty state *@
+    <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:70vh" Spacing="3">
+        <MudIcon Icon="@Icons.Material.Filled.MenuBook" Style="font-size:5rem;" Color="Color.Primary" />
+        <MudText Typo="Typo.h5" Align="Align.Center">DocViewer</MudText>
+        <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Secondary">
+            Select a document from the collection tree on the left to view it here.
+        </MudText>
+        @if (OfflineState.IsOffline)
+        {
+            <MudChip T="string" Color="Color.Warning" Icon="@Icons.Material.Filled.CloudOff">
+                Offline — only cached documents are available
+            </MudChip>
+        }
+    </MudStack>
+}
+else
+{
+    @* Document header *@
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-3" Spacing="2">
+        <MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Color="Color.Error" />
+        <MudText Typo="Typo.h6" Style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            @_selectedDoc.Name
+        </MudText>
+
+        @* Cache/network source indicator (color + icon + label) *@
+        @if (_loading)
+        {
+            <MudSkeleton Width="90px" Height="32px" />
+        }
+        else if (_pdfUrl is not null)
+        {
+            @if (_fromCache)
+            {
+                <MudChip T="string" Size="Size.Small" Color="Color.Info"
+                         Icon="@Icons.Material.Filled.Storage">
+                    From Cache
+                </MudChip>
+            }
+            else
+            {
+                <MudChip T="string" Size="Size.Small" Color="Color.Success"
+                         Icon="@Icons.Material.Filled.CloudDone">
+                    From Network
+                </MudChip>
+            }
+        }
+
+        @if (OfflineState.IsOffline)
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Warning"
+                     Icon="@Icons.Material.Filled.CloudOff">
+                Offline Mode
+            </MudChip>
+        }
+    </MudStack>
+
+    @* PDF viewer area *@
+    @if (_loading)
+    {
+        <MudSkeleton Height="75vh" Animation="Animation.Wave" />
+    }
+    else if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Icon="@Icons.Material.Filled.CloudOff">
+            <MudText>@_error</MudText>
+        </MudAlert>
+    }
+    else if (_pdfUrl is not null)
+    {
+        <embed src="@_pdfUrl" type="application/pdf"
+               style="width:100%;height:calc(100vh - 140px);border:none;border-radius:4px;" />
+    }
+}
+
+@code {
+    private DocumentItem? _selectedDoc;
+    private bool _loading;
+    private string? _pdfUrl;
+    private bool _fromCache;
+    private string? _error;
+    private int _loadToken; // cancellation token for concurrent loads
+
+    protected override async Task OnInitializedAsync()
+    {
+        ViewerState.StateChanged += OnDocumentSelected;
+
+        if (ViewerState.SelectedDocument is { } doc)
+        {
+            _selectedDoc = doc;
+            await LoadPdfAsync(doc);
+        }
+    }
+
+    private async void OnDocumentSelected()
+    {
+        var doc = ViewerState.SelectedDocument;
+        if (doc is null || doc == _selectedDoc) return;
+        _selectedDoc = doc;
+        await InvokeAsync(async () =>
+        {
+            await LoadPdfAsync(doc);
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadPdfAsync(DocumentItem doc)
+    {
+        var token = ++_loadToken;
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        // Revoke old blob URL to avoid memory leak.
+        await JsInterop.RevokeObjectUrlAsync(_pdfUrl);
+        _pdfUrl = null;
+
+        var result = await ApiClient.GetPdfAsync(doc.Id);
+
+        if (token != _loadToken) return; // A newer load has started; discard this one.
+
+        if (result is null)
+        {
+            _error = OfflineState.IsOffline
+                ? "This document is not available offline. Connect to the network and open it at least once to cache it."
+                : "Failed to load the document. The file may be missing or the server is unavailable.";
+        }
+        else
+        {
+            _pdfUrl = result.ObjectUrl;
+            _fromCache = result.FromCache;
+        }
+
+        _loading = false;
+    }
+
+    public void Dispose()
+    {
+        ViewerState.StateChanged -= OnDocumentSelected;
+        // Revoke last blob URL synchronously (fire-and-forget on disposal).
+        if (_pdfUrl is not null)
+            _ = JsInterop.RevokeObjectUrlAsync(_pdfUrl);
+    }
+}

@@ -1,0 +1,247 @@
+@inject DocumentApiClient ApiClient
+@inject ViewerStateService ViewerState
+@inject OfflineStateService OfflineState
+@inject OfflineJsInterop JsInterop
+@inject SyncService Sync
+@inject NavigationManager Nav
+@implements IDisposable
+
+<MudNavMenu Dense="true" Class="px-2 pt-1 pb-2">
+    <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.MenuBook">
+        Document Viewer
+    </MudNavLink>
+    <MudNavLink Href="/cache" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Storage">
+        Cache Status
+    </MudNavLink>
+</MudNavMenu>
+<MudDivider Class="nav-tree-divider" />
+
+@if (_loading)
+{
+    <MudStack Class="pa-3" Spacing="1">
+        @for (int i = 0; i < 6; i++)
+        {
+            <MudSkeleton Height="32px" Animation="Animation.Wave" />
+        }
+    </MudStack>
+}
+else if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="ma-2" Dense="true">
+        <MudText Typo="Typo.body2">@_error</MudText>
+    </MudAlert>
+}
+else if (_collections.Count == 0)
+{
+    <MudStack AlignItems="AlignItems.Center" Class="pa-4" Spacing="2">
+        <MudIcon Icon="@Icons.Material.Filled.FolderOff" Size="Size.Large" Color="Color.Default" />
+        <MudText Typo="Typo.body2" Align="Align.Center">
+            @if (OfflineState.IsOffline)
+            {
+                <span>No collections cached for offline use.</span>
+            }
+            else
+            {
+                <span>No document collections found.</span>
+            }
+        </MudText>
+    </MudStack>
+}
+else
+{
+    <MudTreeView T="DocumentItem?" SelectionMode="SelectionMode.SingleSelection"
+                 SelectedValueChanged="OnDocumentSelected"
+                 Dense="true" Hover="true" Class="pa-1">
+        @foreach (var collection in _collections)
+        {
+            <MudTreeViewItem Value="(DocumentItem?)null"
+                             Text="@collection.Name"
+                             Icon="@Icons.Material.Filled.LibraryBooks"
+                             Expanded="true">
+                @* Documents directly under this collection *@
+                @foreach (var doc in collection.Documents)
+                {
+                    <MudTreeViewItem Value="(DocumentItem?)doc"
+                                     Icon="@Icons.Material.Filled.PictureAsPdf"
+                                     Disabled="@IsUnavailableOffline(doc)"
+                                     Class="@GetDocumentItemClass(doc)">
+                        <BodyContent>
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="doc-tree-row">
+                                <MudText Typo="Typo.body2" Class="doc-tree-title">@doc.Name</MudText>
+                                <MudChip T="string" Size="Size.Small"
+                                        Color="@GetCacheChipColor(doc)"
+                                        Variant="@GetCacheChipVariant(doc)"
+                                        Icon="@GetCacheChipIcon(doc)"
+                                        Class="doc-cache-chip">
+                                    @GetCacheChipText(doc)
+                                </MudChip>
+                            </MudStack>
+                        </BodyContent>
+                    </MudTreeViewItem>
+                }
+                @* Chapters *@
+                @foreach (var chapter in collection.Chapters)
+                {
+                    <MudTreeViewItem Value="(DocumentItem?)null"
+                                     Text="@chapter.Name"
+                                     Icon="@Icons.Material.Filled.FolderOpen"
+                                     Expanded="false">
+                        @* Documents directly under chapter *@
+                        @foreach (var doc in chapter.Documents)
+                        {
+                            <MudTreeViewItem Value="(DocumentItem?)doc"
+                                             Icon="@Icons.Material.Filled.PictureAsPdf"
+                                             Disabled="@IsUnavailableOffline(doc)"
+                                             Class="@GetDocumentItemClass(doc)">
+                                <BodyContent>
+                                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="doc-tree-row">
+                                        <MudText Typo="Typo.body2" Class="doc-tree-title">@doc.Name</MudText>
+                                        <MudChip T="string" Size="Size.Small"
+                                                 Color="@GetCacheChipColor(doc)"
+                                                 Variant="@GetCacheChipVariant(doc)"
+                                                 Icon="@GetCacheChipIcon(doc)"
+                                                 Class="doc-cache-chip">
+                                            @GetCacheChipText(doc)
+                                        </MudChip>
+                                    </MudStack>
+                                </BodyContent>
+                            </MudTreeViewItem>
+                        }
+                        @* Subchapters *@
+                        @foreach (var sub in chapter.Subchapters)
+                        {
+                            <MudTreeViewItem Value="(DocumentItem?)null"
+                                             Text="@sub.Name"
+                                             Icon="@Icons.Material.Filled.Folder"
+                                             Expanded="false">
+                                @foreach (var doc in sub.Documents)
+                                {
+                                    <MudTreeViewItem Value="(DocumentItem?)doc"
+                                                     Icon="@Icons.Material.Filled.PictureAsPdf"
+                                                     Disabled="@IsUnavailableOffline(doc)"
+                                                     Class="@GetDocumentItemClass(doc)">
+                                        <BodyContent>
+                                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="doc-tree-row">
+                                                <MudText Typo="Typo.body2" Class="doc-tree-title">@doc.Name</MudText>
+                                                <MudChip T="string" Size="Size.Small"
+                                                         Color="@GetCacheChipColor(doc)"
+                                                         Variant="@GetCacheChipVariant(doc)"
+                                                         Icon="@GetCacheChipIcon(doc)"
+                                                         Class="doc-cache-chip">
+                                                    @GetCacheChipText(doc)
+                                                </MudChip>
+                                            </MudStack>
+                                        </BodyContent>
+                                    </MudTreeViewItem>
+                                }
+                            </MudTreeViewItem>
+                        }
+                    </MudTreeViewItem>
+                }
+            </MudTreeViewItem>
+        }
+    </MudTreeView>
+}
+
+@code {
+    private IReadOnlyList<Collection> _collections = [];
+    private HashSet<string> _cachedDocumentIds = new(StringComparer.Ordinal);
+    private bool _loading = true;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        OfflineState.StateChanged += OnOfflineModeChanged;
+        OfflineState.DocumentCacheChanged += OnDocumentCacheChanged;
+        Sync.StateChanged += OnSyncStateChanged;
+        await LoadCollectionsAsync();
+    }
+
+    private async Task LoadCollectionsAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _collections = await ApiClient.GetCollectionsAsync();
+            await RefreshCachedDocumentIdsAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load collections: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task RefreshCachedDocumentIdsAsync()
+    {
+        var cachedIds = await JsInterop.GetCachedDocumentIdsAsync();
+        _cachedDocumentIds = cachedIds.ToHashSet(StringComparer.Ordinal);
+    }
+
+    private async void OnOfflineModeChanged()
+    {
+        // Reload tree when offline mode is toggled so the right data source is used.
+        await InvokeAsync(async () =>
+        {
+            await LoadCollectionsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async void OnSyncStateChanged()
+    {
+        if (Sync.IsSyncing)
+            return;
+
+        await InvokeAsync(async () =>
+        {
+            await RefreshCachedDocumentIdsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async void OnDocumentCacheChanged()
+    {
+        await InvokeAsync(async () =>
+        {
+            await RefreshCachedDocumentIdsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private void OnDocumentSelected(DocumentItem? doc)
+    {
+        if (doc is not null && !IsUnavailableOffline(doc))
+        {
+            ViewerState.SelectDocument(doc);
+            Nav.NavigateTo("/");
+        }
+    }
+
+    private bool IsCached(DocumentItem doc) => _cachedDocumentIds.Contains(doc.Id);
+
+    private bool IsUnavailableOffline(DocumentItem doc) => OfflineState.IsOffline && !IsCached(doc);
+
+    private string GetDocumentItemClass(DocumentItem doc) =>
+        IsUnavailableOffline(doc) ? "doc-tree-item offline-uncached" : "doc-tree-item";
+
+    private Color GetCacheChipColor(DocumentItem doc) => IsCached(doc) ? Color.Info : Color.Default;
+
+    private Variant GetCacheChipVariant(DocumentItem doc) => IsCached(doc) ? Variant.Filled : Variant.Outlined;
+
+    private string GetCacheChipIcon(DocumentItem doc) =>
+        IsCached(doc) ? Icons.Material.Filled.Storage : Icons.Material.Filled.CloudOff;
+
+    private string GetCacheChipText(DocumentItem doc) => IsCached(doc) ? "Cached" : "Not Cached";
+
+    public void Dispose()
+    {
+        OfflineState.StateChanged -= OnOfflineModeChanged;
+        OfflineState.DocumentCacheChanged -= OnDocumentCacheChanged;
+        Sync.StateChanged -= OnSyncStateChanged;
+    }
+}

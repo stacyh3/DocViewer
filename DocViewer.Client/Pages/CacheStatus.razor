@@ -1,0 +1,230 @@
+@page "/cache"
+@inject DocumentApiClient ApiClient
+@inject OfflineJsInterop JsInterop
+@inject OfflineStateService OfflineState
+@inject SyncService Sync
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+<PageTitle>Cache Status</PageTitle>
+
+<MudStack Spacing="3">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+        <MudIcon Icon="@Icons.Material.Filled.Storage" Color="Color.Primary" />
+        <MudText Typo="Typo.h5">Cache Status</MudText>
+        <MudSpacer />
+        <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.DeleteSweep"
+                   Disabled="@(_loading || _clearing || CachedDocumentCount == 0)"
+                   OnClick="@ClearCacheAsync">
+            Clear Cache
+        </MudButton>
+        @if (!_loading)
+        {
+            <MudChip T="string" Color="Color.Info" Icon="@Icons.Material.Filled.Storage">
+                @CachedDocumentCount of @_documents.Count cached
+            </MudChip>
+        }
+        @if (OfflineState.IsOffline)
+        {
+            <MudChip T="string" Color="Color.Warning" Icon="@Icons.Material.Filled.CloudOff">
+                Offline — uncached PDFs are unavailable
+            </MudChip>
+        }
+    </MudStack>
+
+    <MudText Typo="Typo.body2" Color="Color.Secondary">
+        Browser Cache Storage <code>docviewer-api-v1</code> entries under <code>/api/documents/{id}/content</code>.
+    </MudText>
+
+    @if (_loading)
+    {
+        <MudStack Spacing="1">
+            @for (var i = 0; i < 6; i++)
+            {
+                <MudSkeleton Height="40px" Animation="Animation.Wave" />
+            }
+        </MudStack>
+    }
+    else if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Icon="@Icons.Material.Filled.Error">
+            @_error
+        </MudAlert>
+    }
+    else if (_documents.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Icon="@Icons.Material.Filled.FolderOff">
+            No documents were found in the catalog.
+        </MudAlert>
+    }
+    else
+    {
+        <MudTable T="DocumentItem" Items="@_documents" Dense="true" Hover="true" Elevation="1">
+            <HeaderContent>
+                <MudTh>Document</MudTh>
+                <MudTh>Size</MudTh>
+                <MudTh>Offline cache</MudTh>
+            </HeaderContent>
+            <RowTemplate Context="doc">
+                <MudTd DataLabel="Document">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                        <MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Color="Color.Error" Size="Size.Small" />
+                        <MudText Typo="Typo.body2">@doc.Name</MudText>
+                    </MudStack>
+                </MudTd>
+                <MudTd DataLabel="Size">@FormatBytes(doc.SizeBytes)</MudTd>
+                <MudTd DataLabel="Offline cache">
+                    @if (IsCached(doc))
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info"
+                                 Icon="@Icons.Material.Filled.Storage">
+                            From Cache
+                        </MudChip>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined"
+                                 Icon="@Icons.Material.Filled.CloudOff">
+                            Not Cached
+                        </MudChip>
+                    }
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+</MudStack>
+
+@code {
+    private IReadOnlyList<DocumentItem> _documents = [];
+    private HashSet<string> _cachedDocumentIds = new(StringComparer.Ordinal);
+    private bool _loading = true;
+    private bool _clearing;
+    private string? _error;
+
+    private int CachedDocumentCount => _documents.Count(IsCached);
+
+    protected override async Task OnInitializedAsync()
+    {
+        OfflineState.StateChanged += OnOfflineStateChanged;
+        OfflineState.DocumentCacheChanged += OnDocumentCacheChanged;
+        Sync.StateChanged += OnSyncStateChanged;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+
+        try
+        {
+            var collections = await ApiClient.GetCollectionsAsync();
+            _documents = Flatten(collections).OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            await RefreshCachedDocumentIdsAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load cache status: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task RefreshCachedDocumentIdsAsync()
+    {
+        var cachedIds = await JsInterop.GetCachedDocumentIdsAsync();
+        _cachedDocumentIds = cachedIds.ToHashSet(StringComparer.Ordinal);
+    }
+
+    private async Task ClearCacheAsync()
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            "Clear offline cache?",
+            "Remove all cached PDFs from Browser Cache Storage? Cached collections will be kept.",
+            yesText: "Clear Cache",
+            cancelText: "Cancel");
+
+        if (confirmed != true)
+            return;
+
+        _clearing = true;
+        try
+        {
+            var cleared = await JsInterop.ClearDocumentCacheAsync();
+            await RefreshCachedDocumentIdsAsync();
+            OfflineState.NotifyDocumentCacheChanged();
+            Snackbar.Add($"Cleared {cleared} cached PDF{(cleared == 1 ? string.Empty : "s")}.", Severity.Success);
+        }
+        finally
+        {
+            _clearing = false;
+        }
+    }
+
+    private async void OnOfflineStateChanged()
+    {
+        await InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async void OnDocumentCacheChanged()
+    {
+        await InvokeAsync(async () =>
+        {
+            await RefreshCachedDocumentIdsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async void OnSyncStateChanged()
+    {
+        if (Sync.IsSyncing)
+            return;
+
+        await InvokeAsync(async () =>
+        {
+            await RefreshCachedDocumentIdsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private bool IsCached(DocumentItem doc) => _cachedDocumentIds.Contains(doc.Id);
+
+    private static IEnumerable<DocumentItem> Flatten(IReadOnlyList<Collection> collections)
+    {
+        foreach (var collection in collections)
+        {
+            foreach (var doc in collection.Documents)
+                yield return doc;
+
+            foreach (var chapter in collection.Chapters)
+            {
+                foreach (var doc in chapter.Documents)
+                    yield return doc;
+
+                foreach (var subchapter in chapter.Subchapters)
+                    foreach (var doc in subchapter.Documents)
+                        yield return doc;
+            }
+        }
+    }
+
+    private static string FormatBytes(long bytes) =>
+        bytes >= 1024 * 1024
+            ? $"{bytes / 1024d / 1024d:0.0} MB"
+            : $"{bytes / 1024d:0.0} KB";
+
+    public void Dispose()
+    {
+        OfflineState.StateChanged -= OnOfflineStateChanged;
+        OfflineState.DocumentCacheChanged -= OnDocumentCacheChanged;
+        Sync.StateChanged -= OnSyncStateChanged;
+    }
+}
